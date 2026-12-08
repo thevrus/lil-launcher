@@ -11,6 +11,7 @@ import android.graphics.drawable.TransitionDrawable
 import android.widget.ImageView
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -29,7 +30,8 @@ class Photos(
     private val targetLuma: Double = TARGET_LUMA,
     private val onShow: (caption: String?) -> Unit = {},
 ) {
-    private val dir = File(view.context.cacheDir, "bing").apply { mkdirs() }
+    /** Versioned: a new name re-downloads the whole set. "bing" held the 1080p files. */
+    private val dir = File(view.context.cacheDir, "bing-uhd").apply { mkdirs(); File(parentFile, "bing").deleteRecursively() }
     private val stamp = File(dir, ".fetched")
     private val io = Executors.newSingleThreadExecutor()
     private val fetching = AtomicBoolean(false)
@@ -77,8 +79,7 @@ class Photos(
             val fs = scan(); if (fs.isEmpty()) return@submit
             val next = fs[(System.currentTimeMillis() / ROTATE_MS).mod(fs.size)]
             if (next == shown) return@submit
-            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
-            val bmp = BitmapFactory.decodeFile(next.path, opts) ?: run { next.delete(); view.post { showNext() }; return@submit }
+            val bmp = decode(next) ?: run { next.delete(); view.post { showNext() }; return@submit }
             val dim = dimFor(bmp)
             val caption = captionFile(next).takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
             view.post {
@@ -90,6 +91,17 @@ class Photos(
                 onShow(caption)
             }
         }
+    }
+
+    /** Decodes down to the UI resolution, which is sharper than Bing's 1080p JPEG; ARGB_8888 because RGB_565 bands skies. */
+    private fun decode(f: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, bounds)
+        if (bounds.outWidth <= 0) return null
+        val screenW = view.resources.displayMetrics.run { maxOf(widthPixels, heightPixels) }
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= screenW) sample *= 2
+        return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 })
     }
 
     /** Brightness factor that brings a photo's mean luminance down to TARGET_LUMA. */
@@ -104,7 +116,7 @@ class Photos(
 
     /** Returns true when the cache is complete for today's set. */
     private fun fetch(): Boolean = try {
-        val json = get("https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=$COUNT&mkt=en-US").toString(Charsets.UTF_8)
+        val json = get("https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=$COUNT&mkt=en-US") { it.reader().readText() }
         val imgs = JSONObject(json).getJSONArray("images")
         val keep = HashSet<String>()
         for (i in 0 until imgs.length()) {
@@ -116,18 +128,19 @@ class Photos(
             captionFile(f).writeText(o.optString("copyright").substringBefore(" (©").trim())
             if (f.exists() && f.length() > 0) continue
             val tmp = File(dir, "$name.tmp")
-            tmp.writeBytes(get("https://www.bing.com" + o.getString("urlbase") + "_1920x1080.jpg"))
+            // The original upload, 3840×2160; streamed so it never sits whole on the heap.
+            get("https://www.bing.com" + o.getString("urlbase") + "_UHD.jpg") { tmp.outputStream().use(it::copyTo) }
             tmp.renameTo(f)
         }
         scan().filter { it.name !in keep }.forEach { it.delete(); captionFile(it).delete() }
         true
     } catch (_: Exception) { false }
 
-    private fun get(url: String): ByteArray {
+    private fun <T> get(url: String, read: (InputStream) -> T): T {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 10_000; c.readTimeout = 20_000
+        c.connectTimeout = 10_000; c.readTimeout = 60_000
         c.setRequestProperty("User-Agent", "Mozilla/5.0 (TV) TVLaunch")
-        try { return c.inputStream.use { it.readBytes() } } finally { c.disconnect() }
+        try { return c.inputStream.use(read) } finally { c.disconnect() }
     }
 
     companion object {
