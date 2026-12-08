@@ -21,6 +21,7 @@ import android.text.format.DateFormat
 import android.widget.TextView
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.View
@@ -41,12 +42,19 @@ class MainActivity : Activity() {
     private lateinit var photos: Photos
     private val adapter = AppAdapter(::launch, ::tileMenu)
     private val io = Executors.newSingleThreadExecutor()
+    /** Network calls get their own thread: on the shared one, a slow weather fetch kept the tiles from appearing. */
+    private val net = Executors.newSingleThreadExecutor()
 
     /** Drawables are expensive to load, so entries are cached by package and only rebuilt when the installed set changes. */
-    private var entries: Map<String, AppEntry> = emptyMap()
+    @Volatile private var entries: Map<String, AppEntry> = emptyMap()
+    /** PackageManager's change counter at the last tile build, and when the ranking was last read. */
+    private var packageSeq = 0
+    private var rankedAt = 0L
 
     private companion object {
         const val TEST_MS = 4000L
+        /** Usage ranking moves slowly; re-reading 30 days of usage stats on every Home press is wasted work. */
+        val RANK_MS = TimeUnit.MINUTES.toMillis(15)
         const val SPAN = 4
         const val IDLE_MS = 12_000L
         val WEATHER_MS = TimeUnit.HOURS.toMillis(1)
@@ -101,7 +109,7 @@ class MainActivity : Activity() {
     private fun speedTest() {
         if (testing || System.currentTimeMillis() - speedAt < 120_000) { popRate.text = speedText(); return }
         testing = true; popRate.text = getString(R.string.speed_testing)
-        io.execute {
+        net.execute {
             var bytes = 0L; val t0 = System.nanoTime()
             try {
                 val c = java.net.URL("https://speed.cloudflare.com/__down?bytes=25000000").openConnection() as java.net.HttpURLConnection
@@ -135,7 +143,7 @@ class MainActivity : Activity() {
         popover.visibility = View.VISIBLE
         popover.animate().alpha(1f).setDuration(160).start()
         speedTest()
-        if (vpnUp && vpnCountry == null) io.execute {
+        if (vpnUp && vpnCountry == null) net.execute {
             // ipwho.is goes by IP registration, which is how VPN providers label virtual locations; ipinfo is the fallback.
             val country = (fetch("https://ipwho.is/?fields=country_code")?.let { json(it)?.optString("country_code") }
                 ?.takeIf { it.length == 2 } ?: fetch("https://ipinfo.io/country")?.trim())
@@ -217,7 +225,7 @@ class MainActivity : Activity() {
         val now = System.currentTimeMillis()
         val fresh = now - prefs.getLong("${key}_at", 0) < WEATHER_MS
         if (fresh && prefs.contains("city")) return
-        io.execute {
+        net.execute {
             val (lat, lon) = locate() ?: return@execute
             city.post { showCity() }
             if (fresh) return@execute  // only the city was missing
@@ -444,7 +452,7 @@ class MainActivity : Activity() {
         updateInputs()
         updateWeather()
         poke()
-        refresh()
+        refreshIfStale()
     }
 
     override fun onPause() {
@@ -458,9 +466,22 @@ class MainActivity : Activity() {
         vpnWatch.reset()
     }
 
-    private fun refresh() {
+    /**
+     * Back on Home: rebuild only when an app was installed, updated or removed while we were away (the package
+     * receiver is off then), or the ranking is old. Otherwise the tiles on screen are already right.
+     */
+    private fun refreshIfStale() {
+        val changed = packageManager.getChangedPackages(packageSeq)
+        if (changed != null) packageSeq = changed.sequenceNumber
+        else if (adapter.items.isNotEmpty() && SystemClock.elapsedRealtime() - rankedAt < RANK_MS) return
+        // An update keeps the package set but may bring a new banner, so drop the cache.
+        refresh(reload = changed != null)
+    }
+
+    private fun refresh(reload: Boolean = false) {
+        rankedAt = SystemClock.elapsedRealtime()
         io.execute {
-            val apps = rankedApps()
+            val apps = rankedApps(reload)
             grid.post { render(apps) }
         }
     }
@@ -492,15 +513,15 @@ class MainActivity : Activity() {
     /** Adapter position of the focused tile, or null when focus is elsewhere. */
     private fun focusedPos() = currentFocus?.takeIf { it.id == R.id.tile }?.let { grid.getChildAdapterPosition(it.parent as View) }?.takeIf { it >= 0 }
 
-    override fun onDestroy() { super.onDestroy(); photos.close(); io.shutdown() }
+    override fun onDestroy() { super.onDestroy(); photos.close(); io.shutdown(); net.shutdown() }
 
-    private fun rankedApps(): List<AppEntry> {
+    private fun rankedApps(reload: Boolean = false): List<AppEntry> {
         val pm = packageManager
         val leanback = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
         val resolved = pm.queryIntentActivities(leanback, 0)
             .filter { it.activityInfo.packageName != packageName }
             .distinctBy { it.activityInfo.packageName }
-        if (resolved.map { it.activityInfo.packageName }.toSet() != entries.keys) {
+        if (reload || resolved.map { it.activityInfo.packageName }.toSet() != entries.keys) {
             entries = resolved.associate { ri ->
                 val banner = ri.activityInfo.loadBanner(pm) ?: ri.activityInfo.applicationInfo.loadBanner(pm)
                 ri.activityInfo.packageName to AppEntry(ri.activityInfo.packageName, ri.loadLabel(pm).toString(), banner, ri.loadIcon(pm))
@@ -546,6 +567,7 @@ class MainActivity : Activity() {
 
     /** Long-press on the gear: pick hidden apps to show again. */
     private fun unhideMenu() {
+        val entries = entries  // one snapshot: io may swap the map mid-menu
         val hide = hidden.filter { it in entries }.sortedBy { entries[it]!!.label.lowercase() }
         if (hide.isEmpty()) return
         val picked = BooleanArray(hide.size)
