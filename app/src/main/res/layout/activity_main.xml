@@ -1,85 +1,81 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent">
+    android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent" android:clipChildren="false">
     <ImageView android:id="@+id/photo"
         android:layout_width="match_parent" android:layout_height="match_parent"
-        android:scaleType="centerCrop" android:foreground="@drawable/photo_scrim" android:importantForAccessibility="no"/>
-
-    <!-- The top padding is set in code to sit just under the header, whatever the font scale. -->
-    <androidx.recyclerview.widget.RecyclerView android:id="@+id/grid"
+        android:scaleType="centerCrop" android:importantForAccessibility="no"/>
+    <!-- The same photo blurred and darkened; fades in as the rows move up, then the sharp one stops drawing. -->
+    <ImageView android:id="@+id/soft"
         android:layout_width="match_parent" android:layout_height="match_parent"
-        android:paddingStart="@dimen/grid_pad_h" android:paddingEnd="@dimen/grid_pad_h" android:paddingBottom="@dimen/overscan_v"
-        android:clipToPadding="false" android:clipChildren="false"/>
+        android:scaleType="centerCrop" android:importantForAccessibility="no" android:visibility="invisible"/>
 
-    <!-- Scrolls with the grid: translated by the grid's offset in code. -->
-    <LinearLayout android:id="@+id/header" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingStart="@dimen/overscan_h" android:paddingEnd="@dimen/overscan_h" android:paddingTop="@dimen/overscan_v">
-        <LinearLayout android:layout_width="match_parent" android:layout_height="@dimen/chip"
-                android:orientation="horizontal" android:gravity="center_vertical">
-            <ImageView android:layout_width="16dp" android:layout_height="16dp"
-                    android:src="@drawable/ic_spark" android:importantForAccessibility="no"/>
-            <TextView android:id="@+id/deviceName" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
-                    android:layout_marginStart="9dp" android:maxLines="1" android:ellipsize="end"
-                    android:textSize="15sp" android:letterSpacing="-0.01" android:textColor="@color/ink"
-                    android:fontFamily="@font/inter_semibold" android:shadowColor="@color/text_shadow" android:shadowRadius="6"/>
-            <!-- TVs with HDMI ports only; hidden on boxes like the Shield. -->
-            <ImageView android:id="@+id/inputBtn" style="@style/Chip"
-                    android:src="@drawable/ic_input" android:contentDescription="@string/inputs" android:visibility="gone"/>
-            <FrameLayout android:layout_width="@dimen/chip" android:layout_height="@dimen/chip" android:layout_marginStart="@dimen/chip_gap">
-                <ImageView android:id="@+id/netBtn" style="@style/Chip" android:layout_marginStart="0dp"
-                    android:src="@drawable/ic_globe" android:contentDescription="@string/network"/>
-                <View android:id="@+id/vpnDot" android:layout_width="7dp" android:layout_height="7dp"
-                    android:layout_gravity="top|end" android:layout_marginTop="7dp" android:layout_marginEnd="7dp"
-                    android:background="@drawable/vpn_dot" android:visibility="gone"/>
-            </FrameLayout>
-            <ImageView android:id="@+id/settingsBtn" style="@style/Chip"
-                    android:src="@drawable/ic_gear" android:contentDescription="@string/settings"/>
-            <!-- Plain text, not a chip: it does nothing when focused, so it must not look like a button. -->
-            <TextView android:id="@+id/city" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:layout_marginStart="26dp" android:maxLines="1" android:visibility="gone"
-                    android:textSize="15sp" android:letterSpacing="-0.01" android:textColor="@color/ink" android:fontFamily="@font/inter_medium"
-                    android:shadowColor="@color/text_shadow" android:shadowRadius="6"/>
-            <TextClock android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="22dp"
-                    android:format12Hour="@string/time_12" android:format24Hour="@string/time_24"
-                    android:textSize="15sp" android:letterSpacing="-0.01" android:textColor="@color/ink"
+    <dev.vr.tvlaunch.Shelf android:id="@+id/shelf"
+        android:layout_width="match_parent" android:layout_height="match_parent" android:clipChildren="false">
+        <LinearLayout android:id="@+id/header" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="@dimen/overscan_h" android:paddingEnd="@dimen/overscan_h" android:paddingTop="@dimen/overscan_v">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="@dimen/chip"
+                    android:orientation="horizontal" android:gravity="center_vertical">
+                <ImageView android:layout_width="16dp" android:layout_height="16dp"
+                        android:src="@drawable/ic_spark" android:importantForAccessibility="no"/>
+                <TextView android:id="@+id/deviceName" style="@style/Text.Status" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                        android:layout_marginStart="9dp" android:ellipsize="end" android:fontFamily="@font/inter_semibold"/>
+                <!-- Plain text, not chips: nothing happens on them, so they must not look like buttons. -->
+                <TextView android:id="@+id/city" style="@style/Text.Status" android:layout_width="wrap_content" android:layout_height="wrap_content" android:visibility="gone"/>
+                <TextClock style="@style/Text.Status" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:layout_marginStart="20dp" android:layout_marginEnd="10dp"
+                        android:format12Hour="@string/time_12" android:format24Hour="@string/time_24"/>
+                <FrameLayout android:layout_width="@dimen/chip" android:layout_height="@dimen/chip">
+                    <ImageView android:id="@+id/netBtn" style="@style/Chip" android:layout_marginStart="0dp"
+                        android:src="@drawable/ic_globe" android:contentDescription="@string/network"/>
+                    <View android:id="@+id/vpnDot" android:layout_width="7dp" android:layout_height="7dp"
+                        android:layout_gravity="top|end" android:layout_marginTop="7dp" android:layout_marginEnd="7dp"
+                        android:background="@drawable/vpn_dot" android:visibility="gone"/>
+                </FrameLayout>
+                <FrameLayout android:layout_width="@dimen/chip" android:layout_height="@dimen/chip" android:layout_marginStart="@dimen/chip_gap">
+                    <ImageView android:id="@+id/controlBtn" style="@style/Chip" android:layout_marginStart="0dp" android:padding="9dp"
+                        android:src="@drawable/ic_control" android:contentDescription="@string/controls"/>
+                    <View android:id="@+id/updateDot" android:layout_width="7dp" android:layout_height="7dp"
+                        android:layout_gravity="top|end" android:layout_marginTop="7dp" android:layout_marginEnd="7dp"
+                        android:background="@drawable/update_dot" android:visibility="gone"/>
+                </FrameLayout>
+            </LinearLayout>
+            <TextClock android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="26dp"
+                    android:format12Hour="@string/date_long" android:format24Hour="@string/date_long" android:textAllCaps="true"
+                    android:textSize="11sp" android:letterSpacing="0.18" android:textColor="@color/ink_dim"
+                    android:fontFamily="@font/inter_medium" android:shadowColor="@color/text_shadow" android:shadowRadius="6"/>
+            <TextView android:id="@+id/greeting" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp" android:includeFontPadding="false" android:maxLines="1"
+                    android:textSize="44sp" android:letterSpacing="-0.035" android:textColor="@color/ink"
+                    android:fontFamily="@font/inter_semibold" android:shadowColor="@color/text_shadow" android:shadowDy="1" android:shadowRadius="12"/>
+            <TextView android:id="@+id/subtitle" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp" android:maxLines="1"
+                    android:textSize="14sp" android:letterSpacing="-0.01" android:textColor="@color/ink"
+                    android:fontFamily="@font/inter_medium" android:shadowColor="@color/text_shadow" android:shadowRadius="8"/>
+            <!-- Weather and the next sunrise or sunset; empty until the first fetch. -->
+            <TextView android:id="@+id/weather" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" android:maxLines="1"
+                    android:textSize="12sp" android:letterSpacing="-0.005" android:textColor="@color/ink_dim"
                     android:fontFamily="@font/inter_medium" android:shadowColor="@color/text_shadow" android:shadowRadius="6"/>
         </LinearLayout>
+    </dev.vr.tvlaunch.Shelf>
 
-        <TextClock android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="26dp"
-                android:format12Hour="@string/date_long" android:format24Hour="@string/date_long" android:textAllCaps="true"
-                android:textSize="11sp" android:letterSpacing="0.18" android:textColor="@color/ink_dim"
-                android:fontFamily="@font/inter_medium" android:shadowColor="@color/text_shadow" android:shadowRadius="6"/>
-        <TextView android:id="@+id/greeting" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:layout_marginTop="12dp" android:includeFontPadding="false" android:maxLines="1"
-                android:textSize="44sp" android:letterSpacing="-0.035" android:textColor="@color/ink"
-                android:fontFamily="@font/inter_semibold" android:shadowColor="@color/text_shadow" android:shadowDy="1" android:shadowRadius="12"/>
-        <TextView android:id="@+id/subtitle" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:layout_marginTop="16dp" android:maxLines="1"
-                android:textSize="14sp" android:letterSpacing="-0.01" android:textColor="@color/ink"
-                android:fontFamily="@font/inter_medium" android:shadowColor="@color/text_shadow" android:shadowRadius="8"/>
-        <!-- Weather and the next sunrise or sunset; empty until the first fetch. -->
-        <TextView android:id="@+id/weather" android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:layout_marginTop="8dp" android:maxLines="1"
-                android:textSize="12sp" android:letterSpacing="-0.005" android:textColor="@color/ink_dim"
-                android:fontFamily="@font/inter_medium" android:shadowColor="@color/text_shadow" android:shadowRadius="6"/>
-
-    </LinearLayout>
-
-    <TextView android:id="@+id/caption" style="@style/Text.Small"
-        android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:layout_gravity="bottom|start" android:layout_marginStart="@dimen/overscan_h" android:layout_marginBottom="22dp"
-        android:maxLines="1" android:ellipsize="end" android:alpha="0"
+    <!-- Where the photo was taken; fades in once the remote has been still for a while. -->
+    <TextView android:id="@+id/caption" style="@style/Text.Small" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end" android:layout_marginEnd="@dimen/overscan_h" android:layout_marginBottom="296dp"
+        android:maxLines="1" android:alpha="0" android:textColor="@color/ink"
         android:shadowColor="@color/text_shadow" android:shadowDy="1" android:shadowRadius="6"/>
-    <!-- Centered under the globe in code. -->
-    <LinearLayout android:id="@+id/popover"
-        android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:layout_gravity="top|start" android:layout_marginTop="84dp"
-        android:orientation="vertical" android:background="@drawable/popover_bg"
-        android:paddingStart="16dp" android:paddingEnd="16dp" android:paddingTop="10dp" android:paddingBottom="11dp"
-        android:visibility="gone" android:alpha="0">
-        <TextView android:id="@+id/popNet" style="@style/Text.Small" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/ink"/>
-        <TextView android:id="@+id/popVpn" style="@style/Text.Small" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp"/>
-        <TextView android:id="@+id/popRate" style="@style/Text.Small" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="3dp"/>
+
+    <!-- Connection, VPN and speed while the globe has focus. A fixed size, so its glass can be baked with the photo. -->
+    <LinearLayout android:id="@+id/popover" android:layout_width="212dp" android:layout_height="82dp"
+        android:layout_gravity="top|end" android:layout_marginTop="80dp" android:layout_marginEnd="@dimen/overscan_h"
+        android:orientation="vertical" android:gravity="center_vertical" android:visibility="invisible" android:alpha="0">
+        <TextView android:id="@+id/popNet" style="@style/Text.Small" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="18dp" android:maxLines="1" android:textColor="@color/ink"/>
+        <TextView android:id="@+id/popVpn" style="@style/Text.Small" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="18dp" android:layout_marginTop="3dp" android:maxLines="1" android:ellipsize="end"/>
+        <TextView android:id="@+id/popRate" style="@style/Text.Small" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="18dp" android:layout_marginTop="3dp" android:maxLines="1"/>
     </LinearLayout>
+
+    <dev.vr.tvlaunch.ControlCenter android:id="@+id/controls" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="top|end" android:layout_marginTop="80dp" android:layout_marginEnd="@dimen/overscan_h"
+        android:clipChildren="false" android:visibility="invisible" android:alpha="0"/>
 </FrameLayout>

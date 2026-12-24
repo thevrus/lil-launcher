@@ -2,7 +2,7 @@
 
 A tiny home screen for Android TV and Google TV that borrows its manners from tvOS. Your apps sit on a photo, and that's it. There are no ads or sponsored rows, and nobody gets to decide what you should watch next.
 
-I built it for my NVIDIA Shield because I wanted the TV to feel like an Apple TV without buying one. It's plain Android Views with one dependency, and the APK is under 1 MB.
+I built it for my NVIDIA Shield because I wanted the TV to feel like an Apple TV without buying one. It's plain Android Views with no dependencies, and the APK is under 1 MB.
 
 [![Release](https://img.shields.io/github/v/release/thevrus/lil-launcher)](https://github.com/thevrus/lil-launcher/releases/latest)
 ![Android 9+](https://img.shields.io/badge/Android%20TV-9%2B-3ddc84)
@@ -12,20 +12,21 @@ I built it for my NVIDIA Shield because I wanted the TV to feel like an Apple TV
 
 ## What's in it
 
-- The backdrop is Bing's photo of the day. Each one is toned down so the tiles stay readable, and it changes on the hour.
+- The backdrop is Bing's photo of the day, and it changes on the hour. It's sharp on the first screen and blurs away as you scroll down to your apps.
 - Apps are sorted by how long you actually use them (foreground time over the last 30 days). Hold Select on a tile to move it or hide it.
-- The header greets you for the time of day and shows the TV's name, your city, the time, the date, the weather and the next sunrise or sunset from Open-Meteo. It scrolls away with the apps. The city comes from your saved location, so a VPN doesn't move it.
-- The focused tile lifts with a glassy sheen and a soft shadow, the way tvOS does it.
+- The header greets you for the time of day and shows the TV's name, your city, the time, the date, the weather and the next sunrise or sunset from Open-Meteo. The city comes from your saved location, so a VPN doesn't move it.
 - Focus the globe to see your connection, which country your VPN exits in, and a quick speed test that tells you whether 4K will hold up.
+- The button next to it opens a small control center: sleep, a sleep timer and settings, on glass panes that bend the photo behind them.
 - The screensaver shows the same photos full screen, drifting slowly, with the time and the place name.
-- On TV sets with HDMI ports, an Inputs button lists them, along with whatever is plugged in. Boxes like the Shield never see it.
-- Hold Select on the gear to put the TV to sleep.
+- On TV sets with HDMI ports, the control center has an Inputs button that lists them, along with whatever is plugged in. Boxes like the Shield never see it.
+- When a new version is out, the control center's button gets a dot and an Update button appears inside. It downloads the release from here, and Android asks before installing it.
+- Hold Select on the control center's Settings to bring back hidden apps or reset the order.
 
-It doesn't use Leanback or Compose and has no analytics. It only goes online for the photo, the weather and the network info you ask for.
+It doesn't use Leanback or Compose and has no analytics. It only goes online for the photo, the weather, a daily look at this repo's latest release and the network info you ask for.
 
-| Network | Screensaver |
+| Control center | Screensaver |
 | --- | --- |
-| ![Network popover](docs/network.png) | ![Screensaver](docs/screensaver.png) |
+| ![Control center](docs/controls.png) | ![Screensaver](docs/screensaver.png) |
 
 ## Debloat your TV too
 
@@ -48,7 +49,7 @@ adb install lil-launcher.apk
 adb shell cmd package set-home-activity dev.vr.tvlaunch/.MainActivity
 ```
 
-3. Optional one-time grants, for ranking by use, the screensaver and sleep:
+3. Optional one-time grants, for ranking by use, the screensaver, and sleep with its timer:
 
 ```sh
 adb shell appops set dev.vr.tvlaunch GET_USAGE_STATS allow

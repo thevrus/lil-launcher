@@ -1,4 +1,4 @@
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
+<selector xmlns:android="http://schemas.android.com/apk/res/android" android:enterFadeDuration="160" android:exitFadeDuration="220">
     <!-- Focus lifts the tile (scale and shadow, in code); this is the light on its glass face and rim. -->
     <item android:state_focused="true">
         <layer-list>

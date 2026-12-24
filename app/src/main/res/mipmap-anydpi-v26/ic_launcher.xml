@@ -1,4 +1,5 @@
+<!-- One full-bleed render (design/icon/icon.py); the system cuts the shape. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/brand_bg"/>
-    <foreground android:drawable="@drawable/ic_launcher_fg"/>
+    <background android:drawable="@drawable/ic_launcher_bg"/>
+    <foreground android:drawable="@android:color/transparent"/>
 </adaptive-icon>

@@ -3,7 +3,8 @@ package dev.vr.tvlaunch
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.ActivityOptions
+import android.app.Dialog
 import android.app.usage.UsageStatsManager
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
@@ -11,6 +12,19 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LightingColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.TransitionDrawable
 import android.media.tv.TvContract
 import android.media.tv.TvInputManager
 import android.net.ConnectivityManager
@@ -18,6 +32,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.text.format.DateFormat
+import android.widget.ImageView
 import android.widget.TextView
 import android.net.Uri
 import android.os.Bundle
@@ -25,22 +40,19 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.View
-import android.view.ViewTreeObserver
-import androidx.recyclerview.widget.GridLayoutManager
-import androidx.recyclerview.widget.RecyclerView
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Date
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
-    private lateinit var grid: RecyclerView
+    private lateinit var shelf: Shelf
     private lateinit var photos: Photos
-    private val adapter = AppAdapter(::launch, ::tileMenu)
     private val io = Executors.newSingleThreadExecutor()
     /** Network calls get their own thread: on the shared one, a slow weather fetch kept the tiles from appearing. */
     private val net = Executors.newSingleThreadExecutor()
@@ -55,7 +67,7 @@ class MainActivity : Activity() {
         const val TEST_MS = 4000L
         /** Usage ranking moves slowly; re-reading 30 days of usage stats on every Home press is wasted work. */
         val RANK_MS = TimeUnit.MINUTES.toMillis(15)
-        const val SPAN = 4
+        val DPAD = KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT
         const val IDLE_MS = 12_000L
         val WEATHER_MS = TimeUnit.HOURS.toMillis(1)
     }
@@ -71,11 +83,14 @@ class MainActivity : Activity() {
         get() = prefs.getString("order", "")!!.split('\n').filter { it.isNotEmpty() }
         set(v) = prefs.edit().putString("order", v.joinToString("\n")).apply()
 
+    private lateinit var controlBtn: View
+    private lateinit var controls: ControlCenter
     private lateinit var popover: View
     private lateinit var netBtn: View
     private lateinit var popNet: TextView
     private lateinit var popVpn: TextView
     private lateinit var popRate: TextView
+    private lateinit var timerTile: ControlCenter.Tile
     private lateinit var vpnDot: View
     private var vpnUp = false
     private var vpnCountry: String? = null
@@ -90,7 +105,7 @@ class MainActivity : Activity() {
         fun reset() { up.clear(); set() }
         private fun set() = vpnDot.post {
             val now = up.isNotEmpty()
-            if (now != vpnUp) { vpnUp = now; vpnCountry = null; if (popover.isShown) showPopover() }
+            if (now != vpnUp) { vpnUp = now; vpnCountry = null; if (popover.isShown && resumed) showPopover() }
             vpnDot.visibility = if (now) View.VISIBLE else View.GONE
         }
     }
@@ -107,7 +122,8 @@ class MainActivity : Activity() {
 
     /** Short burst download from Cloudflare, measured for at most TEST_MS; cached for two minutes. */
     private fun speedTest() {
-        if (testing || System.currentTimeMillis() - speedAt < 120_000) { popRate.text = speedText(); return }
+        if (testing) { popRate.text = getString(R.string.speed_testing); return }
+        if (System.currentTimeMillis() - speedAt < 120_000) { popRate.text = speedText(); return }
         testing = true; popRate.text = getString(R.string.speed_testing)
         net.execute {
             var bytes = 0L; val t0 = System.nanoTime()
@@ -164,8 +180,89 @@ class MainActivity : Activity() {
     } catch (_: Exception) { null }
 
     private fun hidePopover() {
-        popover.animate().alpha(0f).setDuration(120).withEndAction { popover.visibility = View.GONE }.start()
+        popover.animate().alpha(0f).setDuration(120).withEndAction { popover.visibility = View.INVISIBLE }.start()
     }
+
+    private fun buildControls() {
+        fun tile(icon: Int, label: Int, big: Boolean = false, act: () -> Unit) =
+            ControlCenter.Tile(this, icon, getString(label), big).apply { setOnClickListener { act() } }
+        fun settings(action: String): () -> Unit = { open(Intent(action)) }
+        timerTile = tile(R.drawable.ic_timer, R.string.sleep_timer) { timerMenu() }
+        val more = mutableListOf(timerTile)
+        // TVs with HDMI ports only; boxes like the Shield have none.
+        if (inputs.isNotEmpty()) more += tile(R.drawable.ic_input, R.string.inputs) { inputMenu() }
+        more += tile(R.drawable.ic_gear, R.string.settings, act = settings(Settings.ACTION_SETTINGS)).apply { setOnLongClickListener { options(); true } }
+        updateTile = newVersion?.let { v -> tile(R.drawable.ic_update, R.string.update) { installUpdate() }.apply { sub(v) } }
+        updateTile?.let { more += it }
+        updateDot.visibility = if (newVersion != null) View.VISIBLE else View.GONE
+        controls.fill(tile(R.drawable.ic_power, R.string.sleep, big = true) { sleep() }, more, first = timerTile)
+    }
+
+    // Updates: a tile in the control center and a dot on its button, only while a newer release waits.
+    private lateinit var updateDot: View
+    private var updateTile: ControlCenter.Tile? = null
+    private var newVersion: String? = null
+    private var updating = false
+
+    private fun checkUpdate() {
+        if (updating) return
+        if (Update.due(this)) net.execute {
+            if (Update.due(this)) fetch(Update.LATEST)?.let(::json)?.let { Update.remember(this, it) }
+            controls.post { showUpdate() }
+        } else showUpdate()
+    }
+
+    private fun showUpdate() {
+        val v = Update.ready(this)
+        if (v == newVersion || updating || isDestroyed) return
+        newVersion = v
+        buildControls(); if (controls.isOpen) showTimer(); rebake()
+    }
+
+    private fun installUpdate() {
+        if (updating) return
+        updating = true
+        updateTile?.sub(getString(R.string.update_progress, 0))
+        Update.prompt = null; Update.onPrompt = ::showPrompt; Update.onFail = { endUpdate(false) }
+        Thread {  // its own, so that the weather and the speed test need not wait for it
+            try {
+                Update.install(applicationContext) { p -> controls.post { if (updating) updateTile?.sub(getString(R.string.update_progress, p)) } }
+                controls.post { endUpdate(true) }  // Android's prompt takes over; leaving it must not lock the tile
+            }
+            catch (_: Exception) { controls.post { endUpdate(false) } }
+        }.start()
+    }
+
+    private fun showPrompt() {
+        if (!resumed) return
+        val i = Update.prompt ?: return
+        Update.prompt = null
+        if (!start(i)) endUpdate(false)
+    }
+
+    private fun endUpdate(ok: Boolean) {
+        updating = false
+        updateTile?.sub(if (ok) newVersion else getString(R.string.update_failed))
+    }
+
+    /** The one open menu, so that Home can close it. */
+    private var openMenu: Dialog? = null
+    private fun showMenu(title: String, rows: List<Pair<String, () -> Unit>>) { openMenu = menu(title, rows) }
+    private var resumed = false
+
+    private fun openControls() { showTimer(); controls.open() }
+    private fun closeControls() { controls.close(); controlBtn.requestFocus() }
+
+    private fun showTimer() = timerTile.sub(SleepTimer.left(this).let { if (it == 0) getString(R.string.off) else getString(R.string.minutes, it) })
+    private fun timerMenu() = showMenu(getString(R.string.sleep_timer), listOf(0, 15, 30, 60, 90, 120).map { m ->
+        (if (m == 0) getString(R.string.off) else getString(R.string.minutes, m)) to {
+            // Without the grant the timer could not do anything when it ends, so say so now.
+            if (m > 0 && !SleepService.canSleep(this)) sleep() else { SleepTimer.set(this, m); showTimer() }
+        }
+    })
+
+    /** Without the secure-settings grant, opens the settings where the sleep service can be switched on by hand. */
+    private fun sleep() { SleepTimer.set(this, 0); if (!SleepService.sleep(this)) open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
 
     // Move mode: the picked tile wiggles and follows the D-pad until Select or Back.
     private var moving = -1
@@ -174,10 +271,10 @@ class MainActivity : Activity() {
     private var movingTile: View? = null
 
     private fun startMove(e: AppEntry) {
-        moving = adapter.items.indexOf(e)
-        val tile = tileAt(moving) ?: run { moving = -1; return }
-        movingTile = tile
-        tile.animate().scaleX(1.1f).scaleY(1.1f).setDuration(200).start()
+        val i = shelf.items.indexOf(e)
+        val tile = shelf.tile(i) ?: return
+        moving = i; movingTile = tile
+        tile.requestFocus()
         wiggle = ObjectAnimator.ofFloat(tile, View.ROTATION, -1.2f, 1.2f).apply {
             duration = 130; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE; start()
         }
@@ -185,24 +282,18 @@ class MainActivity : Activity() {
 
     private fun moveKey(e: KeyEvent): Boolean {
         if (e.action == KeyEvent.ACTION_UP) { if (e.keyCode == swallowUp) swallowUp = -1; return true }
-        val items = adapter.items
-        val to = when (e.keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> moving - 1
-            KeyEvent.KEYCODE_DPAD_RIGHT -> moving + 1
-            KeyEvent.KEYCODE_DPAD_UP -> moving - SPAN
-            KeyEvent.KEYCODE_DPAD_DOWN -> moving + SPAN
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BACK -> { swallowUp = e.keyCode; endMove(); return true }
-            else -> return true
-        }.coerceIn(0, items.size - 1)
-        if (to != moving) { adapter.move(moving, to); moving = to; grid.scrollToPosition(to) }
+        when (e.keyCode) {
+            in DPAD -> moving = shelf.move(moving, e.keyCode)
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BACK -> { swallowUp = e.keyCode; endMove() }
+        }
         return true
     }
 
     private fun endMove() {
         wiggle?.cancel(); wiggle = null
-        movingTile?.apply { rotation = 0f; val sc = if (isFocused) AppAdapter.FOCUS_SCALE else 1f; animate().scaleX(sc).scaleY(sc).setDuration(200).start() }
+        movingTile?.rotation = 0f
         movingTile = null
-        val apps = adapter.items.map { it.pkg }
+        val apps = shelf.items.map { it.pkg }
         pinned = apps.take(maxOf(pinned.count { it in apps }, moving + 1))
         moving = -1
         refresh()
@@ -285,7 +376,7 @@ class MainActivity : Activity() {
     private lateinit var greeting: TextView
     private lateinit var subtitle: TextView
     private val tick = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { updateGreeting() }
+        override fun onReceive(c: Context, i: Intent) { updateGreeting(); if (controls.isOpen) showTimer() }
     }
 
     private fun updateGreeting() {
@@ -331,11 +422,10 @@ class MainActivity : Activity() {
         in 95..99 -> R.string.sky_storms; else -> R.string.sky_rain
     }
 
-    // Photo caption: fades in after a quiet spell, out on the next key, and only where no tile sits.
+    // Photo caption: fades in after a quiet spell on the first screen, out on the next key.
     private lateinit var caption: TextView
     private val idle = Runnable {
-        val last = grid.getChildAt(grid.childCount - 1)
-        if (!caption.text.isNullOrEmpty() && moving < 0 && (last == null || grid.top + last.bottom < caption.top))
+        if (!caption.text.isNullOrEmpty() && moving < 0 && shelf.atTop() && !controls.isOpen)
             caption.animate().alpha(1f).setDuration(900).start()
     }
     private fun poke() {
@@ -345,7 +435,6 @@ class MainActivity : Activity() {
     }
 
     // Inputs: HDMI and other passthrough ports, for TVs whose stock launcher was the only way to switch.
-    private lateinit var inputBtn: View
     /** Input id to label; HDMI-CEC devices carry their own names. */
     private var inputs: List<Pair<String, String>> = emptyList()
     private val liveTv by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_LIVE_TV) }
@@ -355,7 +444,7 @@ class MainActivity : Activity() {
             val list = if (!liveTv) emptyList() else getSystemService(TvInputManager::class.java)?.tvInputList.orEmpty()
                 .filter { it.isPassthroughInput && !it.isHidden(this) }
                 .map { it.id to (it.loadCustomLabel(this) ?: it.loadLabel(this)).toString() }
-            inputBtn.post { inputs = list; inputBtn.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE }
+            controls.post { if (list.isEmpty() != inputs.isEmpty()) { inputs = list; buildControls(); if (controls.isOpen) showTimer(); rebake() } else inputs = list }
         }
     }
 
@@ -363,23 +452,25 @@ class MainActivity : Activity() {
     private fun inputMenu() {
         if (inputs.isEmpty()) return
         val list = inputs
-        AlertDialog.Builder(this).setTitle(R.string.inputs)
-            .setItems(list.map { it.second }.toTypedArray()) { _, i ->
-                open(Intent(Intent.ACTION_VIEW, TvContract.buildChannelUriForPassthroughInput(list[i].first)))
-            }.show()
+        showMenu(getString(R.string.inputs), list.map { (id, label) ->
+            label to { open(Intent(Intent.ACTION_VIEW, TvContract.buildChannelUriForPassthroughInput(id))) }
+        })
     }
+
+    /** False when the screen is missing or closed to us; firmware differs, and Home must not crash over it. */
+    private fun start(i: Intent, options: Bundle? = null) = try { startActivity(i, options); true }
+        catch (_: ActivityNotFoundException) { false } catch (_: SecurityException) { false }
 
     /** Starts [i], or the main Settings screen when nothing on this device handles it. */
     private fun open(i: Intent) {
-        try { startActivity(i) } catch (_: ActivityNotFoundException) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        if (!start(i)) start(Intent(Settings.ACTION_SETTINGS))
     }
 
     private fun options() {
-        // Without the secure-settings grant, open the settings where the sleep service can be switched on by hand.
-        val opts = mutableListOf<Pair<Int, () -> Unit>>(R.string.sleep to { if (!SleepService.sleep(this)) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
-        if (hidden.any { it in entries }) opts += R.string.hidden_apps to ::unhideMenu
-        if (pinned.isNotEmpty()) opts += R.string.reset_order to { pinned = emptyList(); refresh() }
-        AlertDialog.Builder(this).setItems(opts.map { getString(it.first) }.toTypedArray()) { _, i -> opts[i].second() }.show()
+        val opts = mutableListOf<Pair<String, () -> Unit>>()
+        if (hidden.any { it in entries }) opts += getString(R.string.hidden_apps) to ::unhideMenu
+        if (pinned.isNotEmpty()) opts += getString(R.string.reset_order) to { pinned = emptyList(); refresh() }
+        showMenu(getString(R.string.app_name), opts)
     }
 
     private val packageChanges = object : BroadcastReceiver() {
@@ -388,54 +479,96 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        loadTick()
         setContentView(R.layout.activity_main)
-        grid = findViewById(R.id.grid)
-        grid.layoutManager = GridLayoutManager(this, SPAN)
-        grid.adapter = adapter
-        grid.itemAnimator = null
-        grid.setHasFixedSize(true)
+        shelf = findViewById(R.id.shelf)
+        shelf.onClick = ::launch
+        shelf.onLong = ::tileMenu
         caption = findViewById(R.id.caption)
         weather = findViewById(R.id.weather)
         city = findViewById(R.id.city)
         greeting = findViewById(R.id.greeting)
         subtitle = findViewById(R.id.subtitle)
-        netBtn = findViewById(R.id.netBtn)
-        photos = Photos(findViewById(R.id.photo), onShow = { caption.text = it })
-        findViewById<View>(R.id.settingsBtn).apply {
-            setOnClickListener { startActivity(Intent(Settings.ACTION_SETTINGS)) }
-            setOnLongClickListener { options(); true }
-        }
-
-        inputBtn = findViewById<View>(R.id.inputBtn).apply { setOnClickListener { inputMenu() } }
-        popover = findViewById(R.id.popover); popNet = findViewById(R.id.popNet); popVpn = findViewById(R.id.popVpn); popRate = findViewById(R.id.popRate)
         vpnDot = findViewById(R.id.vpnDot)
-        // Centered under the globe and inside the right overscan line, again whenever the speed text changes its width.
-        popover.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-            val at = IntArray(2).also { netBtn.getLocationInWindow(it) }
-            val max = (v.parent as View).width - resources.getDimension(R.dimen.overscan_h) - v.width
-            v.x = (at[0] + netBtn.width / 2f - v.width / 2f).coerceAtMost(max)
-        }
-        netBtn.apply {
+        controls = findViewById(R.id.controls)
+        controlBtn = findViewById<View>(R.id.controlBtn).apply { setOnClickListener { openControls() } }
+        updateDot = findViewById(R.id.updateDot)
+        newVersion = Update.ready(this)
+        buildControls()
+        popover = findViewById(R.id.popover); popNet = findViewById(R.id.popNet); popVpn = findViewById(R.id.popVpn); popRate = findViewById(R.id.popRate)
+        netBtn = findViewById<View>(R.id.netBtn).apply {
             setOnFocusChangeListener { _, f -> if (f) showPopover() else hidePopover() }
             setOnClickListener { open(Intent(Settings.ACTION_WIFI_SETTINGS)) }
         }
-        // The header rides on top of the grid's first rows and scrolls away with them, fading as it goes.
-        val header = findViewById<View>(R.id.header)
-        header.addOnLayoutChangeListener { v, _, _, _, bottom, _, _, _, _ ->
-            val top = bottom - v.paddingBottom + (resources.displayMetrics.density * 32).roundToInt()
-            if (grid.paddingTop != top) grid.post { grid.setPadding(grid.paddingLeft, top, grid.paddingRight, grid.paddingBottom) }
+        SleepTimer.arm(this)
+        // The panes' places on screen are needed to bake their glass, so the photo waits for the first layout.
+        backdrop()
+    }
+
+    /**
+     * The photo is sharp on the first screen and crossfades to its blurred, darkened copy as the rows move up. At
+     * either end only one of the two is drawn.
+     */
+    private fun backdrop() {
+        val ready = CountDownLatch(1)
+        controls.post { ready.countDown() }
+        val photo = findViewById<ImageView>(R.id.photo)
+        val soft = findViewById<ImageView>(R.id.soft)
+        soft.colorFilter = LightingColorFilter(0xFF6B6B6B.toInt(), 0)
+        shelf.onProgress = { t ->
+            soft.alpha = t
+            soft.visibility = if (t > 0f) View.VISIBLE else View.INVISIBLE
+            photo.visibility = if (t < 1f) View.VISIBLE else View.INVISIBLE
         }
-        grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                val off = rv.computeVerticalScrollOffset().toFloat()
-                header.translationY = -off
-                header.alpha = (1f - off / (header.height * 0.3f)).coerceIn(0f, 1f)
-            }
-        })
+        photos = Photos(photo, saturation = 1f, targetLuma = 140.0, shade = ::shade, onPhoto = { photoNow, dim, ms ->
+            val blurred = Art.blur(photoNow, dim)
+            if (!ready.await(5, TimeUnit.SECONDS) || controls.width == 0) return@Photos
+            lastPhoto = photoNow to dim
+            val glass = Glass(photoNow, dim)
+            val panes = bake(glass, controls.area(), controls.panes())
+            val at = RectF(popover.left.toFloat(), popover.top.toFloat(), popover.right.toFloat(), popover.bottom.toFloat())
+            val pop = bake(glass, at, listOf(Glass.Pane(at, 20 * resources.displayMetrics.density)))
+            shelf.post { popover.background = BitmapDrawable(resources, pop); showBaked(soft, blurred, panes, ms) }
+        }, onShow = { caption.text = it })
+    }
+
+    @Volatile private var lastPhoto: Pair<Bitmap, Float>? = null
+    private fun bake(g: Glass, area: RectF, panes: List<Glass.Pane>) = resources.displayMetrics.let {
+        g.bake(area, panes, it.widthPixels, it.density, bevel = 13 * it.density, tone = 0.55f, lift = 0.05f)
+    }
+
+    /** New glass for the control center after its tiles changed; posted, so that they have their new places. */
+    private fun rebake() = controls.post {
+        val (photo, dim) = lastPhoto ?: return@post
+        if (isDestroyed) return@post
+        val area = controls.area(); val panes = controls.panes()
+        io.execute { bake(Glass(photo, dim), area, panes).let { b -> controls.post { controls.setGlass(b) } } }
+    }
+
+    private var softNow: Drawable? = null
+    private fun showBaked(soft: ImageView, blurred: Bitmap, panes: Bitmap, ms: Int) {
+        controls.setGlass(panes)
+        val d = BitmapDrawable(resources, blurred)
+        soft.setImageDrawable(softNow?.takeIf { soft.isShown }  // a hidden fade would only start once scrolled to
+            ?.let { TransitionDrawable(arrayOf(it, d)).apply { startTransition(ms) } } ?: d)
+        softNow = d
+    }
+
+    /** Keeps the status line and the greeting readable on a bright photo: a soft shade from the top and the upper left. */
+    private fun shade(c: Canvas) {
+        val w = c.width.toFloat(); val h = c.height.toFloat()
+        val p = Paint(Paint.DITHER_FLAG)
+        p.shader = LinearGradient(0f, 0f, 0f, h * 0.24f, intArrayOf(0x73000000, 0x4D000000, 0x1A000000, 0), floatArrayOf(0f, 0.4f, 0.75f, 1f), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w, h * 0.24f, p)
+        p.shader = RadialGradient(0f, 0f, 1f, intArrayOf(0x8C000000.toInt(), 0x73000000, 0x40000000, 0x14000000, 0), floatArrayOf(0f, 0.35f, 0.65f, 0.85f, 1f), Shader.TileMode.CLAMP)
+            .apply { setLocalMatrix(Matrix().apply { setScale(w * 0.55f, h * 0.55f); postTranslate(w * 0.1f, h * 0.27f) }) }
+        c.drawRect(0f, 0f, w, h, p)
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        if (controls.isOpen) showTimer()
         photos.start()
         registerReceiver(packageChanges, IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED); addAction(Intent.ACTION_PACKAGE_CHANGED)
@@ -451,12 +584,15 @@ class MainActivity : Activity() {
         findViewById<TextView>(R.id.deviceName).text = deviceName()
         updateInputs()
         updateWeather()
+        checkUpdate()
+        showPrompt()
         poke()
         refreshIfStale()
     }
 
     override fun onPause() {
         super.onPause()
+        resumed = false
         if (moving >= 0) endMove()
         caption.removeCallbacks(idle)
         photos.stop()
@@ -473,7 +609,7 @@ class MainActivity : Activity() {
     private fun refreshIfStale() {
         val changed = packageManager.getChangedPackages(packageSeq)
         if (changed != null) packageSeq = changed.sequenceNumber
-        else if (adapter.items.isNotEmpty() && SystemClock.elapsedRealtime() - rankedAt < RANK_MS) return
+        else if (shelf.items.isNotEmpty() && SystemClock.elapsedRealtime() - rankedAt < RANK_MS) return
         // An update keeps the package set but may bring a new banner, so drop the cache.
         refresh(reload = changed != null)
     }
@@ -482,38 +618,25 @@ class MainActivity : Activity() {
         rankedAt = SystemClock.elapsedRealtime()
         io.execute {
             val apps = rankedApps(reload)
-            grid.post { render(apps) }
+            shelf.post { render(apps) }
         }
     }
 
     private fun render(list: List<AppEntry>) {
         if (moving >= 0) return
-        val old = adapter.items
+        val old = shelf.items
         if (list == old) return
         // Keep focus on the same app when the ranking reshuffles tiles.
-        val focused = focusedPos()?.let { old.getOrNull(it)?.pkg }
-        adapter.submit(list)
+        val was = shelf.focused()
+        val focused = was?.let { old.getOrNull(it)?.pkg }
+        shelf.submit(list)
         val at = focused?.let { f -> list.indexOfFirst { it.pkg == f } }?.takeIf { it >= 0 }
         // The first fill also claims focus: the system would otherwise give it to the globe, the first focusable view.
-        if (at != null || old.isEmpty() || currentFocus == null) focusTile(at ?: 0)
+        // A hidden or removed app leaves the focus on its neighbour. The control center keeps its own.
+        if (!controls.isOpen && (was != null || old.isEmpty() || currentFocus == null)) shelf.focus(at ?: was ?: 0)
     }
 
-    /** Tiles from a new submit exist only after the next layout pass, so the focus request waits for it. */
-    private fun focusTile(pos: Int) {
-        grid.scrollToPosition(pos)
-        grid.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
-            override fun onGlobalLayout() {
-                grid.viewTreeObserver.removeOnGlobalLayoutListener(this)
-                tileAt(pos)?.requestFocus()
-            }
-        })
-    }
-
-    private fun tileAt(pos: Int) = (grid.findViewHolderForAdapterPosition(pos) as? AppAdapter.VH)?.tile
-    /** Adapter position of the focused tile, or null when focus is elsewhere. */
-    private fun focusedPos() = currentFocus?.takeIf { it.id == R.id.tile }?.let { grid.getChildAdapterPosition(it.parent as View) }?.takeIf { it >= 0 }
-
-    override fun onDestroy() { super.onDestroy(); photos.close(); io.shutdown(); net.shutdown() }
+    override fun onDestroy() { super.onDestroy(); Update.onPrompt = {}; Update.onFail = {}; openMenu?.dismiss(); photos.close(); io.shutdown(); net.shutdown() }
 
     private fun rankedApps(reload: Boolean = false): List<AppEntry> {
         val pm = packageManager
@@ -522,9 +645,14 @@ class MainActivity : Activity() {
             .filter { it.activityInfo.packageName != packageName }
             .distinctBy { it.activityInfo.packageName }
         if (reload || resolved.map { it.activityInfo.packageName }.toSet() != entries.keys) {
+            val d = resources.displayMetrics.density * Shelf.FOCUS_SCALE  // sharp when lifted
+            val w = (Shelf.TILE_W * d).roundToInt(); val h = (Shelf.TILE_H * d).roundToInt()
             entries = resolved.associate { ri ->
                 val banner = ri.activityInfo.loadBanner(pm) ?: ri.activityInfo.applicationInfo.loadBanner(pm)
-                ri.activityInfo.packageName to AppEntry(ri.activityInfo.packageName, ri.loadLabel(pm).toString(), banner, ri.loadIcon(pm))
+                val icon = ri.loadIcon(pm)
+                // One app's broken artwork must not take Home down.
+                val art = try { Art.tile(banner, icon, w, h, Shelf.RADIUS * d) } catch (_: RuntimeException) { Art.tile(null, ColorDrawable(0), w, h, Shelf.RADIUS * d) }
+                ri.activityInfo.packageName to AppEntry(ri.activityInfo.packageName, ri.loadLabel(pm).toString(), art)
             }
         }
         val seconds = foregroundSeconds()
@@ -547,54 +675,55 @@ class MainActivity : Activity() {
             .mapValues { it.value.totalTimeInForeground / 1000 }
     }
 
-    private fun launch(e: AppEntry) {
+    private fun launch(e: AppEntry, tile: View) {
         val i = packageManager.getLeanbackLaunchIntentForPackage(e.pkg)
             ?: packageManager.getLaunchIntentForPackage(e.pkg) ?: return
         launches.edit().putInt(e.pkg, launches.getInt(e.pkg, 0) + 1).apply()
-        startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+        start(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED),
+            // The app grows out of its tile.
+            ActivityOptions.makeScaleUpAnimation(tile, 0, 0, tile.width, tile.height).toBundle())
     }
 
     private fun tileMenu(e: AppEntry) {
-        AlertDialog.Builder(this).setTitle(e.label)
-            .setItems(arrayOf(getString(R.string.move), getString(R.string.hide_app), getString(R.string.app_info))) { _, which ->
-                when (which) {
-                    0 -> startMove(e)
-                    1 -> { hidden = hidden + e.pkg; refresh() }
-                    else -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${e.pkg}")))
-                }
-            }.show()
+        showMenu(e.label, listOf(
+            getString(R.string.move) to { startMove(e) },
+            getString(R.string.hide_app) to { hidden = hidden + e.pkg; refresh() },
+            getString(R.string.app_info) to { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${e.pkg}"))) },
+        ))
     }
 
-    /** Long-press on the gear: pick hidden apps to show again. */
+    /** Long-press on the gear: pick a hidden app to show it again. */
     private fun unhideMenu() {
         val entries = entries  // one snapshot: io may swap the map mid-menu
         val hide = hidden.filter { it in entries }.sortedBy { entries[it]!!.label.lowercase() }
-        if (hide.isEmpty()) return
-        val picked = BooleanArray(hide.size)
-        AlertDialog.Builder(this).setTitle(R.string.hidden_apps)
-            .setMultiChoiceItems(hide.map { entries[it]!!.label }.toTypedArray(), picked) { _, i, on -> picked[i] = on }
-            .setPositiveButton(R.string.show) { _, _ ->
-                hidden = hidden - hide.filterIndexed { i, _ -> picked[i] }.toSet(); refresh()
-            }.show()
+        showMenu(getString(R.string.hidden_apps), hide.map { pkg -> entries[pkg]!!.label to { hidden = hidden - pkg; refresh() } })
     }
 
-    /**
-     * Up from the first row goes to the globe; the default focus search would pick the gear. Reaching the first row
-     * scrolls all the way back so the header is whole again.
-     */
+    /** The D-pad moves by index, not by the framework's geometric search: tiles in [Shelf], panes in [ControlCenter]. */
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         if (e.action == KeyEvent.ACTION_DOWN) poke()
         if (moving >= 0 || (e.keyCode == swallowUp && e.action == KeyEvent.ACTION_UP)) return moveKey(e)
-        if (e.action == KeyEvent.ACTION_DOWN && e.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-            val pos = focusedPos() ?: return super.dispatchKeyEvent(e)
-            if (pos < SPAN) { netBtn.requestFocus(); return true }
-            val handled = super.dispatchKeyEvent(e)
-            if ((focusedPos() ?: SPAN) < SPAN) grid.smoothScrollBy(0, -grid.computeVerticalScrollOffset())
-            return handled
+        if (e.action != KeyEvent.ACTION_DOWN || e.keyCode !in DPAD) return super.dispatchKeyEvent(e)
+        if (controls.isOpen) { controls.navigate(e); return true }
+        if (shelf.focused() != null) {
+            if (!shelf.navigate(e)) { tick(e); netBtn.requestFocus() }
+            return true
         }
-        return super.dispatchKeyEvent(e)
+        when (e.keyCode) {
+            KeyEvent.KEYCODE_DPAD_DOWN -> shelf.focus()
+            KeyEvent.KEYCODE_DPAD_LEFT -> netBtn.requestFocus()
+            KeyEvent.KEYCODE_DPAD_RIGHT -> controlBtn.requestFocus()
+        }
+        return true
+    }
+
+    /** Home while already home goes back to the first tile; coming back from an app stays on that app's tile. */
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        val menu = openMenu?.takeIf { it.isShowing }?.also { it.dismiss() }
+        if ((menu != null || hasWindowFocus()) && moving < 0) { controls.close(); shelf.focus(0) }
     }
 
     @Deprecated("Home never exits; the platform still routes Back here on this target")
-    override fun onBackPressed() { }
+    override fun onBackPressed() { if (controls.isOpen) closeControls() else if (!shelf.atTop()) shelf.focus(0) }
 }

@@ -1,4 +1,4 @@
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
+<selector xmlns:android="http://schemas.android.com/apk/res/android" android:enterFadeDuration="140" android:exitFadeDuration="200">
     <item android:state_focused="true"><shape><solid android:color="@color/ink"/><corners android:radius="@dimen/chip_radius"/></shape></item>
     <item android:drawable="@drawable/glass_bg"/>
 </selector>

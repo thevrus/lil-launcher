@@ -2,6 +2,7 @@ package dev.vr.tvlaunch
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.drawable.BitmapDrawable
@@ -28,6 +29,10 @@ class Photos(
     private val fadeMs: Int = FADE_MS,
     private val saturation: Float = SATURATION,
     private val targetLuma: Double = TARGET_LUMA,
+    /** Baked onto each photo at decode time, so it costs nothing per frame. */
+    private val shade: ((Canvas) -> Unit)? = null,
+    /** Gets each photo on the background thread, right after its fade was started, to derive the glass and blur from. */
+    private val onPhoto: ((photo: Bitmap, dim: Float, fadeMs: Int) -> Unit)? = null,
     private val onShow: (caption: String?) -> Unit = {},
 ) {
     /** Versioned: a new name re-downloads the whole set. "bing" held the 1080p files. */
@@ -81,6 +86,8 @@ class Photos(
             if (next == shown) return@submit
             val bmp = decode(next) ?: run { next.delete(); view.post { showNext() }; return@submit }
             val dim = dimFor(bmp)
+            shade?.invoke(Canvas(bmp))
+            bmp.prepareToDraw()  // uploads now instead of in the first frame that shows it
             val caption = captionFile(next).takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
             view.post {
                 look(dim)
@@ -90,6 +97,8 @@ class Photos(
                 current = d; shown = next
                 onShow(caption)
             }
+            // Decoration only: a photo that cannot be turned into glass must not take Home down.
+            try { onPhoto?.invoke(bmp, dim, fadeMs) } catch (e: RuntimeException) { android.util.Log.w("LilLauncher", "glass", e) }
         }
     }
 
@@ -101,7 +110,7 @@ class Photos(
         val screenW = view.resources.displayMetrics.run { maxOf(widthPixels, heightPixels) }
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= screenW) sample *= 2
-        return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 })
+        return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888; inMutable = shade != null })
     }
 
     /** Brightness factor that brings a photo's mean luminance down to TARGET_LUMA. */
